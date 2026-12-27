@@ -65,6 +65,7 @@ jobs:
               @Unique private float vrYaw0 = Float.NaN;
               @Unique private final float[][] vrHand = new float[2][];
               @Unique private final long[] vrSeen = new long[2];
+              @Unique private final Quaternionf[] vrPalm = new Quaternionf[2];
 
               @Inject(method = "poll", at = @At("HEAD"), remap = false, require = 0)
               private void vrbox(long frame, CallbackInfo ci) {
@@ -81,7 +82,10 @@ jobs:
                           // mao maior na camera = mais perto
                           float dist = java.lang.Math.max(0.25f, java.lang.Math.min(0.8f, 0.09f / java.lang.Math.max(h[2], 0.05f)));
                           pos = vrHead.transform(new Vector3f((h[0] - 0.5f) * 1.6f * dist, -(h[1] - 0.5f) * 1.2f * dist, -dist));
-                          deviceRotations[i].slerp(vrHead, 0.5f);
+                          // a mao segue a palma; sem leitura, segue a cabeca
+                          Quaternionf turn = new Quaternionf(vrHead);
+                          if (vrPalm[i] != null) turn.mul(vrPalm[i]);
+                          deviceRotations[i].slerp(turn, 0.5f);
                           pos.add(0, 1.62f, 0);
                           deviceOffsets[i].lerp(pos, 0.5f);
                       } else {
@@ -129,6 +133,21 @@ jobs:
                               Vector3f f = q.transform(new Vector3f(0, 0, -1));
                               if (java.lang.Float.isNaN(vrYaw0)) vrYaw0 = (float) java.lang.Math.atan2(-f.x, -f.z);
                               vrHead.rotationY(-vrYaw0).mul(q);
+                          } else if (t[0].equals("O") && t.length == 15) {
+                              for (int hand = 0; hand < 2; hand++) {
+                                  int k = 1 + hand * 7;
+                                  if (!t[k].equals("1")) continue;
+                                  float[] v = new float[6];
+                                  for (int i = 0; i < 6; i++) v[i] = Float.parseFloat(t[k + 1 + i]);
+                                  Vector3f z = new Vector3f(-v[0], -v[1], -v[2]).normalize();
+                                  Vector3f x = new Vector3f(v[3], v[4], v[5]);
+                                  if (hand == 0) x.negate(); // mao direita: indicador fica a esquerda
+                                  x.sub(new Vector3f(z).mul(x.dot(z))).normalize();
+                                  Vector3f y = new Vector3f(z).cross(x);
+                                  Quaternionf q = new Matrix3f(x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z)
+                                      .getNormalizedRotation(new Quaternionf());
+                                  if (q.isFinite()) vrPalm[hand] = q;
+                              }
                           } else if (t[0].equals("M") && t.length >= 3) {
                               int k = 1;
                               for (int hand = 0; hand < 2 && k < t.length; hand++) {
