@@ -2,7 +2,162 @@ name: VR Box APK
 on:
   workflow_dispatch:
 jobs:
+  maos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+      - name: Criar o complemento
+        run: |
+          mkdir -p mod/src/main/java/vrmaos mod/src/main/resources
+          cd mod
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'vrbox-maos'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'fabric-loom' version '1.6.12' }
+          version = '1.0'
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.19.4'
+              mappings 'net.fabricmc:yarn:1.19.4+build.2:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.15.11'
+          }
+          tasks.withType(JavaCompile).configureEach { options.release = 17 }
+          EOF
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {"schemaVersion":1,"id":"vrboxmaos","version":"1.0","environment":"client",
+           "mixins":["vrmaos.mixins.json"],"depends":{"vivecraft":"*"}}
+          EOF
+          cat > src/main/resources/vrmaos.mixins.json <<'EOF'
+          {"required":false,"package":"vrmaos","compatibilityLevel":"JAVA_17","client":["NullVRMixin"]}
+          EOF
+          cat > src/main/java/vrmaos/NullVRMixin.java <<'EOF'
+          package vrmaos;
+
+          import java.net.*;
+          import org.joml.*;
+          import org.spongepowered.asm.mixin.*;
+          import org.spongepowered.asm.mixin.injection.*;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          // dispositivos do modo sem oculos: 0 = mao direita, 1 = mao esquerda, 2 = cabeca
+          @Pseudo
+          @Mixin(targets = "org.vivecraft.client_vr.provider.nullvr.NullVR", remap = false)
+          public class NullVRMixin {
+              @Shadow(remap = false) @Final private Vector3f[] deviceOffsets;
+              @Shadow(remap = false) @Final private Quaternionf[] deviceRotations;
+
+              @Unique private DatagramSocket vrSocket;
+              @Unique private boolean vrFailed;
+              @Unique private final byte[] vrBuffer = new byte[512];
+              @Unique private final Quaternionf vrHead = new Quaternionf();
+              @Unique private float vrYaw0 = Float.NaN;
+              @Unique private final float[][] vrHand = new float[2][];
+              @Unique private final long[] vrSeen = new long[2];
+
+              @Inject(method = "poll", at = @At("HEAD"), remap = false, require = 0)
+              private void vrbox(long frame, CallbackInfo ci) {
+                  vrRead();
+                  vrStanding();
+                  deviceRotations[2].set(vrHead);
+                  deviceOffsets[2].set(0, 1.62f, 0);
+                  Vector3f look = vrHead.transform(new Vector3f(0, 0, -1));
+                  Quaternionf body = new Quaternionf().rotationY((float) java.lang.Math.atan2(-look.x, -look.z));
+                  for (int i = 0; i < 2; i++) {
+                      float[] h = vrHand[i];
+                      Vector3f pos;
+                      if (h != null && System.currentTimeMillis() - vrSeen[i] < 400) {
+                          // mao maior na camera = mais perto
+                          float dist = java.lang.Math.max(0.25f, java.lang.Math.min(0.8f, 0.09f / java.lang.Math.max(h[2], 0.05f)));
+                          pos = vrHead.transform(new Vector3f((h[0] - 0.5f) * 1.6f * dist, -(h[1] - 0.5f) * 1.2f * dist, -dist));
+                          deviceRotations[i].slerp(vrHead, 0.5f);
+                          pos.add(0, 1.62f, 0);
+                          deviceOffsets[i].lerp(pos, 0.5f);
+                      } else {
+                          pos = body.transform(new Vector3f(i == 0 ? 0.3f : -0.3f, -0.4f, -0.4f)).add(0, 1.62f, 0);
+                          deviceRotations[i].set(body);
+                          deviceOffsets[i].set(pos);
+                      }
+                  }
+              }
+
+              @Unique private Object vrSettings;
+              @Unique private java.lang.reflect.Field vrSeated;
+
+              // procura o campo uma vez so, em vez de em todo quadro
+              @Unique
+              private void vrStanding() {
+                  try {
+                      if (vrSeated == null) {
+                          Class<?> holder = Class.forName("org.vivecraft.client_vr.ClientDataHolderVR");
+                          vrSettings = holder.getField("vrSettings").get(holder.getMethod("getInstance").invoke(null));
+                          vrSeated = vrSettings.getClass().getField("seated");
+                      }
+                      vrSeated.setBoolean(vrSettings, false);
+                  } catch (ReflectiveOperationException ignored) {
+                  }
+              }
+
+              @Unique
+              private void vrRead() {
+                  try {
+                      if (vrFailed) return;
+                      if (vrSocket == null) {
+                          vrSocket = new DatagramSocket(25600, InetAddress.getByName("127.0.0.1"));
+                          vrSocket.setSoTimeout(1);
+                      }
+                      for (int n = 0; n < 16; n++) {
+                          DatagramPacket p = new DatagramPacket(vrBuffer, vrBuffer.length);
+                          vrSocket.receive(p);
+                          String[] t = new String(p.getData(), 0, p.getLength()).trim().split(" ");
+                          if (t[0].equals("H") && t.length == 10) {
+                              float[] m = new float[9];
+                              for (int i = 0; i < 9; i++) m[i] = Float.parseFloat(t[i + 1]);
+                              Quaternionf q = new Matrix3f(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8])
+                                  .getNormalizedRotation(new Quaternionf());
+                              Vector3f f = q.transform(new Vector3f(0, 0, -1));
+                              if (java.lang.Float.isNaN(vrYaw0)) vrYaw0 = (float) java.lang.Math.atan2(-f.x, -f.z);
+                              vrHead.rotationY(-vrYaw0).mul(q);
+                          } else if (t[0].equals("M") && t.length >= 3) {
+                              int k = 1;
+                              for (int hand = 0; hand < 2 && k < t.length; hand++) {
+                                  if (t[k].equals("1")) {
+                                      vrHand[hand] = new float[] {Float.parseFloat(t[k + 1]), Float.parseFloat(t[k + 2]), Float.parseFloat(t[k + 3])};
+                                      vrSeen[hand] = System.currentTimeMillis();
+                                  }
+                                  k += 4;
+                              }
+                          }
+                      }
+                  } catch (SocketTimeoutException done) {
+                      // acabou a fila
+                  } catch (SocketException e) {
+                      vrFailed = true;
+                      System.out.println("VR Box maos: " + e);
+                  } catch (Exception e) {
+                      System.out.println("VR Box maos: " + e);
+                  }
+              }
+          }
+          EOF
+          gradle build --no-daemon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: maos
+          path: mod/build/libs/vrbox-maos-1.0.jar
   build:
+    needs: maos
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -10,6 +165,12 @@ jobs:
           submodules: recursive
       - name: Aplicar modo VR Box
         run: git apply vrbox.patch
+      - uses: actions/download-artifact@v7
+        with:
+          name: maos
+          path: maos
+      - name: Colocar o complemento no APK
+        run: cp maos/vrbox-maos-1.0.jar ZalithLauncher/src/main/assets/vrbox-maos.jar
       - name: Baixar modelo de mao
         run: curl -sfL -o ZalithLauncher/src/main/assets/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
       - uses: actions/setup-java@v5
