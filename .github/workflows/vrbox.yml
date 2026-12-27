@@ -12,8 +12,6 @@ jobs:
         run: git apply vrbox.patch
       - name: Baixar modelo de mao
         run: curl -sfL -o ZalithLauncher/src/main/assets/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
-      - name: Baixar modelo de mao
-        run: curl -sfL -o ZalithLauncher/src/main/assets/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
