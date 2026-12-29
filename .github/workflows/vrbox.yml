@@ -46,6 +46,8 @@ jobs:
           package vrmaos;
 
           import java.net.*;
+          import java.nio.ByteBuffer;
+          import java.nio.channels.DatagramChannel;
           import org.joml.*;
           import org.spongepowered.asm.mixin.*;
           import org.spongepowered.asm.mixin.injection.*;
@@ -58,9 +60,10 @@ jobs:
               @Shadow(remap = false) @Final private Vector3f[] deviceOffsets;
               @Shadow(remap = false) @Final private Quaternionf[] deviceRotations;
 
-              @Unique private DatagramSocket vrSocket;
+              @Unique private DatagramChannel vrChannel;
+              @Unique private long vrLast;
               @Unique private boolean vrFailed;
-              @Unique private final byte[] vrBuffer = new byte[512];
+              @Unique private final ByteBuffer vrBuffer = ByteBuffer.allocate(512);
               @Unique private final Quaternionf vrHead = new Quaternionf();
               @Unique private float vrYaw0 = Float.NaN;
               @Unique private final float[][] vrHand = new float[2][];
@@ -71,6 +74,10 @@ jobs:
               private void vrbox(long frame, CallbackInfo ci) {
                   vrRead();
                   vrStanding();
+                  // suavizacao igual em qualquer FPS
+                  long now = System.nanoTime();
+                  float blend = 1f - (float) java.lang.Math.exp(-java.lang.Math.min(0.1, (now - vrLast) / 1e9) * 30);
+                  vrLast = now;
                   deviceRotations[2].set(vrHead);
                   deviceOffsets[2].set(0, 1.62f, 0);
                   Vector3f look = vrHead.transform(new Vector3f(0, 0, -1));
@@ -85,9 +92,9 @@ jobs:
                           // a mao segue a palma; sem leitura, segue a cabeca
                           Quaternionf turn = new Quaternionf(vrHead);
                           if (vrPalm[i] != null) turn.mul(vrPalm[i]);
-                          deviceRotations[i].slerp(turn, 0.5f);
+                          deviceRotations[i].slerp(turn, blend);
                           pos.add(0, 1.62f, 0);
-                          deviceOffsets[i].lerp(pos, 0.5f);
+                          deviceOffsets[i].lerp(pos, blend);
                       } else {
                           pos = body.transform(new Vector3f(i == 0 ? 0.3f : -0.3f, -0.4f, -0.4f)).add(0, 1.62f, 0);
                           deviceRotations[i].set(body);
@@ -117,14 +124,16 @@ jobs:
               private void vrRead() {
                   try {
                       if (vrFailed) return;
-                      if (vrSocket == null) {
-                          vrSocket = new DatagramSocket(25600, InetAddress.getByName("127.0.0.1"));
-                          vrSocket.setSoTimeout(1);
+                      if (vrChannel == null) {
+                          DatagramChannel c = DatagramChannel.open();
+                          c.bind(new InetSocketAddress("127.0.0.1", 25600));
+                          c.configureBlocking(false); // nunca segura o quadro do jogo
+                          vrChannel = c;
                       }
                       for (int n = 0; n < 16; n++) {
-                          DatagramPacket p = new DatagramPacket(vrBuffer, vrBuffer.length);
-                          vrSocket.receive(p);
-                          String[] t = new String(p.getData(), 0, p.getLength()).trim().split(" ");
+                          vrBuffer.clear();
+                          if (vrChannel.receive(vrBuffer) == null) break;
+                          String[] t = new String(vrBuffer.array(), 0, vrBuffer.position()).trim().split(" ");
                           if (t[0].equals("H") && t.length == 10) {
                               float[] m = new float[9];
                               for (int i = 0; i < 9; i++) m[i] = Float.parseFloat(t[i + 1]);
@@ -159,8 +168,6 @@ jobs:
                               }
                           }
                       }
-                  } catch (SocketTimeoutException done) {
-                      // acabou a fila
                   } catch (SocketException e) {
                       vrFailed = true;
                       System.out.println("VR Box maos: " + e);
